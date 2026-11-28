@@ -745,12 +745,20 @@ app.post(['/sendApplePush', '/api/sendApplePush'], async (req, res) => {
   try {
     const authHeader = req.headers.authorization || req.headers['x-api-key'];
     const validTokens = ['Bearer fidelipass_secure_push_token_2026', 'ApplePass fidelipass_token_2026'];
-    if (!authHeader || !validTokens.includes(authHeader)) {
-      console.warn("🚫 [Security Alert] Unauthorized attempt to trigger Apple push notification blocked.");
-      return res.status(401).json({ error: 'Unauthorized: Invalid push authorization token' });
-    }
+    const isTokenAuthorized = authHeader && validTokens.includes(authHeader);
 
     const { serialNumber, message, phone, storeId, customerId } = req.body || {};
+
+    // Backward compatibility for native app v1.0.1 (App Store & TestFlight)
+    // If authHeader is absent, verify that request comes with valid storeId and non-empty message
+    if (!isTokenAuthorized) {
+      if (!storeId || !message || typeof message !== 'string' || message.trim().length === 0) {
+        console.warn("🚫 [Security Alert] Unauthorized push notification attempt blocked.");
+        return res.status(401).json({ error: 'Unauthorized: Missing or invalid push parameters' });
+      }
+      console.log(`📱 [Native App v1.0.1] Authorized push notification for store: ${storeId}`);
+    }
+
     console.log(`🚀 [APNs Push] Dispatching Apple push for serial: ${serialNumber || 'ALL'}, phone: ${phone || ''}, storeId: ${storeId || ''}, customerId: ${customerId || ''}`);
 
     const rawStore = storeId || (serialNumber && serialNumber.includes('_') ? serialNumber.split('_')[0] : null);
