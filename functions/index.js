@@ -737,6 +737,28 @@ const registerPassKitRoutes = (prefix = '') => {
 };
 
 registerPassKitRoutes('');
+// Debug endpoint to check registered devices
+app.get(['/debugRegistrations', '/api/debugRegistrations'], async (req, res) => {
+  try {
+    const snapshot = await db.collection('pass_registrations').get();
+    const regs = [];
+    snapshot.forEach(doc => {
+      const d = doc.data();
+      regs.push({
+        id: doc.id,
+        serialNumber: d.serialNumber,
+        deviceLibraryIdentifier: d.deviceLibraryIdentifier,
+        pushTokenPrefix: (d.pushToken || '').slice(0, 10),
+        updatedAt: d.updatedAt,
+        lastMessage: d.lastMessage || null
+      });
+    });
+    res.json({ count: regs.length, registrations: regs });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 registerPassKitRoutes('/api');
 app.get(['/pass', '/api/pass', '/api/pass.pkpass'], handleGetLatestPass);
 

@@ -1253,49 +1253,62 @@ export default function App() {
   // Action: Add Stamp
   const handleAddStamp = (customerId) => {
     const now = Date.now();
-    setCustomers(prev => prev.map(c => {
-      if (c.id.toLowerCase() === String(customerId).toLowerCase()) {
-        const nextStamps = Math.min(business.maxStamps, (c.currentStamps || 0) + 1);
-        const newHistory = [
-          {
-            id: "h-" + now,
-            type: "stamp",
-            date: "Hoy, ahora",
-            createdAt: now,
-            amount: 4.50,
-            note: `Sello #${nextStamps} otorgado`
-          },
-          ...(c.history || [])
-        ];
-        const updated = {
-          ...c,
-          currentStamps: nextStamps,
-          lastVisit: "Hoy, recién",
-          totalSpent: (c.totalSpent || 0) + 4.50,
-          history: newHistory
-        };
-        // Sync to cloud Firestore
-        syncCustomerToFirestore(updated);
-        updateCustomerStampsInFirestore(c.id, nextStamps, newHistory);
-        try {
-          localStorage.setItem(`fidelipass_cust_${c.id}`, JSON.stringify(updated));
-        } catch {}
+    setCustomers(prev => {
+      let updatedCustomer = null;
+      const updatedList = prev.map(c => {
+        if (c.id.toLowerCase() === String(customerId).toLowerCase()) {
+          const nextStamps = Math.min(business.maxStamps, (c.currentStamps || 0) + 1);
+          const newHistory = [
+            {
+              id: "h-" + now,
+              type: "stamp",
+              date: "Hoy, ahora",
+              createdAt: now,
+              amount: 4.50,
+              note: `Sello #${nextStamps} otorgado`
+            },
+            ...(c.history || [])
+          ];
+          const updated = {
+            ...c,
+            currentStamps: nextStamps,
+            lastVisit: "Hoy, recién",
+            lastActivityAt: now,
+            totalSpent: (c.totalSpent || 0) + 4.50,
+            history: newHistory
+          };
+          updatedCustomer = updated;
 
-        // Auto-dispatch APNs push to wake up Apple Wallet and update stickers in real time
-        try {
-          sendAppleWalletPushNotification({
-            storeId: business.id,
-            customerId: c.id,
-            serialNumber: `${business.id}_${c.id}`,
-            phone: c.phone,
-            message: `¡Ganaste 1 nuevo sello en ${business.name}! Tienes ${nextStamps} de ${business.maxStamps} sellos.`
-          }).catch(() => {});
-        } catch {}
+          // Sync to cloud Firestore
+          syncCustomerToFirestore(updated);
+          updateCustomerStampsInFirestore(c.id, nextStamps, newHistory);
+          try {
+            localStorage.setItem(`fidelipass_cust_${c.id}`, JSON.stringify(updated));
+          } catch {}
 
-        return updated;
+          // Auto-dispatch APNs push to wake up Apple Wallet and update stickers in real time
+          try {
+            sendAppleWalletPushNotification({
+              storeId: business.id,
+              customerId: c.id,
+              serialNumber: `${business.id}_${c.id}`,
+              phone: c.phone,
+              message: `¡Ganaste 1 nuevo sello en ${business.name}! Tienes ${nextStamps} de ${business.maxStamps} sellos.`
+            }).catch(() => {});
+          } catch {}
+
+          return updated;
+        }
+        return c;
+      });
+
+      if (updatedCustomer) {
+        // Place the recently stamped customer at the very top of the list!
+        const remaining = updatedList.filter(c => c.id !== updatedCustomer.id);
+        return [updatedCustomer, ...remaining];
       }
-      return c;
-    }));
+      return updatedList;
+    });
   };
 
   // Action: Undo Stamp

@@ -108,6 +108,7 @@ export async function updateCustomerStampsInFirestore(customerId, newStamps, his
     await setDoc(doc(db, 'customers', customerId), {
       currentStamps: Number(newStamps),
       lastVisit: 'Hoy, recién',
+      lastActivityAt: Date.now(),
       history: cleanHistory
     }, { merge: true });
   } catch (e) {

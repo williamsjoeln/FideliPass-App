@@ -253,8 +253,24 @@ export function MerchantDashboard({
     }
   };
 
-  // Filter customers by name, email, or unique member code
-  const filteredCustomers = customers.filter(c => {
+  // Sort customers by most recent activity/stamp so the newest always shows at the top
+  const sortedCustomers = useMemo(() => {
+    return [...customers].sort((a, b) => {
+      const getCustTime = (c) => {
+        if (c.lastActivityAt) return Number(c.lastActivityAt);
+        if (c.history && c.history.length > 0) {
+          const h = c.history[0];
+          const t = h.createdAt || (h.id && h.id.startsWith('h-') ? Number(h.id.replace('h-', '')) : null);
+          if (t) return Number(t);
+        }
+        return Number(c.createdAt) || 0;
+      };
+      return getCustTime(b) - getCustTime(a);
+    });
+  }, [customers]);
+
+  // Filter customers by name, email, or unique member code (preserves recent-first order)
+  const filteredCustomers = sortedCustomers.filter(c => {
     const q = searchQuery.toLowerCase().trim();
     const cleanQ = q.replace(/[^a-z0-9]/g, '');
     const matchesSearch = !q ||
@@ -693,7 +709,7 @@ export function MerchantDashboard({
 
               <div className="space-y-3">
                 {customers.length > 0 ? (
-                  customers.map((c) => {
+                  sortedCustomers.map((c) => {
                     const initials = (c.name || (isEn ? 'Member' : 'Cliente'))
                       .split(' ')
                       .map(p => p[0])
