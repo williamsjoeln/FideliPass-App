@@ -2,16 +2,6 @@ name: Build Android App (Google Play & APK)
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - main
-    paths:
-      - 'src/**'
-      - 'public/**'
-      - 'android/**'
-      - 'package.json'
-      - 'capacitor.config.json'
-      - '.github/workflows/android-build.yml'
 
 jobs:
   build:
