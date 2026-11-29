@@ -115,7 +115,8 @@ const handleGetPasses = async (req, res) => {
     snapshot.forEach(doc => {
       const data = doc.data();
       const docUpdated = Number(data.updatedAt) || 0;
-      if (!passesUpdatedSince || docUpdated > Number(passesUpdatedSince)) {
+      const isRecentlyModified = (Date.now() - docUpdated) < 45000; // Updated in the last 45 seconds
+      if (!passesUpdatedSince || docUpdated >= Number(passesUpdatedSince) || isRecentlyModified) {
         serialNumbers.push(data.serialNumber);
       }
       if (docUpdated > maxUpdated) maxUpdated = docUpdated;

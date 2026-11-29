@@ -1251,13 +1251,23 @@ export default function App() {
   };
 
   // Action: Add Stamp
-  const handleAddStamp = (customerId) => {
+  const handleAddStamp = (customerOrId) => {
+    const targetId = String(typeof customerOrId === 'object' ? (customerOrId.id || '') : (customerOrId || '')).toLowerCase().trim();
+    if (!targetId) return;
+
+    const initialObj = typeof customerOrId === 'object' ? customerOrId : null;
     const now = Date.now();
+
+    setActiveCustomerId(targetId);
+
     setCustomers(prev => {
       let updatedCustomer = null;
+      let foundInPrev = false;
+
       const updatedList = prev.map(c => {
-        if (c.id.toLowerCase() === String(customerId).toLowerCase()) {
-          const nextStamps = Math.min(business.maxStamps, (c.currentStamps || 0) + 1);
+        if (c.id && c.id.toLowerCase().trim() === targetId) {
+          foundInPrev = true;
+          const nextStamps = Math.min(business.maxStamps || 8, (c.currentStamps || 0) + 1);
           const newHistory = [
             {
               id: "h-" + now,
@@ -1293,7 +1303,7 @@ export default function App() {
               customerId: c.id,
               serialNumber: `${business.id}_${c.id}`,
               phone: c.phone,
-              message: `¡Ganaste 1 nuevo sello en ${business.name}! Tienes ${nextStamps} de ${business.maxStamps} sellos.`
+              message: `¡Ganaste 1 nuevo sello en ${business.name}! Tienes ${nextStamps} de ${business.maxStamps || 8} sellos.`
             }).catch(() => {});
           } catch {}
 
@@ -1302,8 +1312,66 @@ export default function App() {
         return c;
       });
 
+      // If customer was newly scanned and not yet in prev array:
+      if (!foundInPrev) {
+        const baseCust = initialObj || {
+          id: targetId,
+          businessId: business.id,
+          name: `Cliente (${targetId.replace(/\D/g, '') || 'VIP'})`,
+          phone: '',
+          email: `${targetId}@fidelipass.com`,
+          status: 'Activo',
+          device: 'Celular (App Digital)',
+          deviceType: 'mobile',
+          currentStamps: 1,
+          totalSpent: 4.50,
+          rewardsClaimed: 0,
+          joinedDate: 'Hoy',
+          history: []
+        };
+
+        const nextStamps = Math.min(business.maxStamps || 8, (baseCust.currentStamps || 0) + 1);
+        const newHistory = [
+          {
+            id: "h-" + now,
+            type: "stamp",
+            date: "Hoy, ahora",
+            createdAt: now,
+            amount: 4.50,
+            note: `Sello #${nextStamps} otorgado`
+          },
+          ...(baseCust.history || [])
+        ];
+
+        updatedCustomer = {
+          ...baseCust,
+          currentStamps: nextStamps,
+          lastVisit: "Hoy, recién",
+          lastActivityAt: now,
+          totalSpent: (baseCust.totalSpent || 0) + 4.50,
+          history: newHistory
+        };
+
+        syncCustomerToFirestore(updatedCustomer);
+        updateCustomerStampsInFirestore(targetId, nextStamps, newHistory);
+        try {
+          localStorage.setItem(`fidelipass_cust_${targetId}`, JSON.stringify(updatedCustomer));
+        } catch {}
+
+        try {
+          sendAppleWalletPushNotification({
+            storeId: business.id,
+            customerId: targetId,
+            serialNumber: `${business.id}_${targetId}`,
+            phone: updatedCustomer.phone,
+            message: `¡Ganaste 1 nuevo sello en ${business.name}! Tienes ${nextStamps} de ${business.maxStamps || 8} sellos.`
+          }).catch(() => {});
+        } catch {}
+
+        return [updatedCustomer, ...prev];
+      }
+
       if (updatedCustomer) {
-        // Place the recently stamped customer at the very top of the list!
         const remaining = updatedList.filter(c => c.id !== updatedCustomer.id);
         return [updatedCustomer, ...remaining];
       }
@@ -2151,7 +2219,7 @@ export default function App() {
         customers={effectiveStoreCustomers}
         onAddNewCustomerFromScan={handleAddNewCustomerFromScan}
         onScanSuccess={(cust) => {
-          handleAddStamp(cust.id);
+          handleAddStamp(cust);
         }}
       />
 

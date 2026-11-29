@@ -1,11 +1,13 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
+import confetti from 'canvas-confetti';
 import { Check, Sparkles, Smartphone, Bell, ChevronRight, Gift, Share2, Info, Volume2, X, Clock, Pause, ShieldCheck, RefreshCw } from 'lucide-react';
 import { getBusinessIcon } from '../data/mockData';
 import { sounds } from '../utils/audio';
 import { generateGoogleWalletPassUrl } from '../services/googleWalletService';
 import { downloadAppleWalletPass } from '../services/appleWalletService';
 import { syncCustomerToFirestore } from '../services/firestoreSync';
+import { db, doc, onSnapshot, getDoc } from '../services/firebase';
 import { getT } from '../utils/translations';
 
 export function CustomerCard({ 
@@ -46,14 +48,116 @@ export function CustomerCard({
   const [googleWalletUrl, setGoogleWalletUrl] = useState(null);
   const [walletError, setWalletError] = useState(null);
   const [dismissedPromoId, setDismissedPromoId] = useState(null);
-  const [notifPermission, setNotifPermission] = useState(() => {
-    if (typeof window !== 'undefined' && 'Notification' in window) {
-      return Notification.permission;
-    }
-    return 'unsupported';
-  });
+  const [liveCustomer, setLiveCustomer] = useState(customer);
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const [justStampedBanner, setJustStampedBanner] = useState(null);
+  const prevStampsRef = useRef(customer?.currentStamps || 0);
 
-  const stampsCount = customer.currentStamps;
+  // Keep liveCustomer synced when prop changes
+  useEffect(() => {
+    if (customer) {
+      setLiveCustomer(prev => {
+        // If prop is newer or different, update
+        if (!prev || prev.id !== customer.id || customer.currentStamps !== prev.currentStamps) {
+          prevStampsRef.current = customer.currentStamps || 0;
+          return customer;
+        }
+        return prev;
+      });
+    }
+  }, [customer]);
+
+  // Direct Cloud Firestore Real-Time Listener on customer document!
+  useEffect(() => {
+    if (!customer?.id) return;
+    try {
+      const unsub = onSnapshot(doc(db, 'customers', customer.id), (docSnap) => {
+        if (docSnap.exists()) {
+          const fresh = { id: docSnap.id, ...docSnap.data() };
+          const newStamps = Number(fresh.currentStamps || 0);
+          const oldStamps = Number(prevStampsRef.current || 0);
+
+          if (newStamps > oldStamps) {
+            // Cashier just stamped the customer!
+            sounds.playStamp?.();
+            try {
+              confetti({
+                particleCount: 60,
+                spread: 70,
+                origin: { y: 0.6 }
+              });
+            } catch {}
+            if (typeof navigator !== 'undefined' && navigator.vibrate) {
+              try { navigator.vibrate([250, 100, 250]); } catch {}
+            }
+            setJustStampedBanner(`🎉 ¡Nuevo sello otorgado! (${newStamps}/${business.maxStamps || 8})`);
+            setTimeout(() => setJustStampedBanner(null), 4500);
+          }
+
+          prevStampsRef.current = newStamps;
+          setLiveCustomer(fresh);
+
+          try {
+            localStorage.setItem(`fidelipass_cust_${customer.id}`, JSON.stringify(fresh));
+          } catch {}
+        }
+      }, (err) => {
+        console.warn("Live customer sync note:", err?.message);
+      });
+
+      return () => unsub();
+    } catch (e) {
+      console.warn("Could not setup customer live snapshot:", e);
+    }
+  }, [customer?.id, business?.maxStamps]);
+
+  // Re-fetch instantly when customer returns to the browser / wakes phone
+  useEffect(() => {
+    const handleRecheck = async () => {
+      if (document.visibilityState === 'visible' && customer?.id) {
+        try {
+          const snap = await getDoc(doc(db, 'customers', customer.id));
+          if (snap.exists()) {
+            const data = { id: snap.id, ...snap.data() };
+            setLiveCustomer(data);
+            prevStampsRef.current = Number(data.currentStamps || 0);
+          }
+        } catch {}
+      }
+    };
+
+    window.addEventListener('visibilitychange', handleRecheck);
+    window.addEventListener('focus', handleRecheck);
+    return () => {
+      window.removeEventListener('visibilitychange', handleRecheck);
+      window.removeEventListener('focus', handleRecheck);
+    };
+  }, [customer?.id]);
+
+  // Manual one-tap sync button
+  const handleManualSync = async () => {
+    if (!customer?.id || isRefreshing) return;
+    setIsRefreshing(true);
+    try {
+      const snap = await getDoc(doc(db, 'customers', customer.id));
+      if (snap.exists()) {
+        const data = { id: snap.id, ...snap.data() };
+        setLiveCustomer(data);
+        prevStampsRef.current = Number(data.currentStamps || 0);
+        try {
+          localStorage.setItem(`fidelipass_cust_${customer.id}`, JSON.stringify(data));
+        } catch {}
+      }
+      sounds.playSuccess?.();
+    } catch (e) {
+      console.warn("Manual sync error:", e);
+    } finally {
+      setTimeout(() => setIsRefreshing(false), 500);
+    }
+  };
+
+  const activeCust = liveCustomer || customer;
+  const stampsCount = Number(activeCust?.currentStamps || 0);
   const maxStamps = business.maxStamps || 8;
   const isRewardReady = stampsCount >= maxStamps;
   const remaining = Math.max(0, maxStamps - stampsCount);
@@ -149,10 +253,10 @@ export function CustomerCard({
   const handleAddToWallet = async (type) => {
     // 1. Ensure customer device is recorded in Firestore without modifying stamps
     try {
-      if (customer && customer.id && business && business.id) {
+      if (activeCust && activeCust.id && business && business.id) {
         // Only update metadata: never overwrite existing currentStamps!
         const updateData = {
-          id: customer.id,
+          id: activeCust.id,
           businessId: business.id,
           device: type === 'apple' ? 'Apple Wallet (iPhone)' : 'Google Wallet (Android)',
           deviceType: type,
@@ -177,14 +281,14 @@ export function CustomerCard({
         );
 
         if (isIOS) {
-          window.location.href = `/api/pass?store=${business.id || 'mc-rolls'}&c=${customer.id || '001'}&phone=${encodeURIComponent(customer.phone || '')}&n=${encodeURIComponent(customer.name || '')}`;
+          window.location.href = `/api/pass?store=${business.id || 'mc-rolls'}&c=${activeCust.id || '001'}&phone=${encodeURIComponent(activeCust.phone || '')}&n=${encodeURIComponent(activeCust.name || '')}`;
           return;
         }
 
         await downloadAppleWalletPass({
           business,
           customer: {
-            ...customer,
+            ...activeCust,
             stamps: stampsCount
           }
         });
@@ -205,11 +309,11 @@ export function CustomerCard({
         setWalletError(null);
         setIsGeneratingGoogleWallet(true);
         try { sounds?.playPush?.(); } catch {}
-        const cardUrl = `https://fidelipassapp.com/?store=${business?.id || 'mc-rolls'}&c=${customer?.id || 'demo'}`;
+        const cardUrl = `https://fidelipassapp.com/?store=${business?.id || 'mc-rolls'}&c=${activeCust?.id || 'demo'}`;
         const saveUrl = await generateGoogleWalletPassUrl({
           business,
           customer: {
-            ...customer,
+            ...activeCust,
             stamps: stampsCount
           },
           cardUrl
@@ -269,7 +373,7 @@ export function CustomerCard({
               <h4 className="text-xs font-black text-gray-900">Tus sellos están 100% seguros</h4>
             </div>
             <p className="text-xs text-gray-600 leading-relaxed">
-              Hola <span className="font-bold text-gray-900">{customer?.name || 'Cliente'}</span>, tienes{' '}
+              Hola <span className="font-bold text-gray-900">{activeCust?.name || 'Cliente'}</span>, tienes{' '}
               <span className="font-black text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-md border border-emerald-200">
                 {stampsCount} de {maxStamps} sellos
               </span>{' '}
@@ -292,14 +396,45 @@ export function CustomerCard({
     activeNotification && (
       !activeNotification.targetCustomerId ||
       activeNotification.targetCustomerId === 'all' ||
-      activeNotification.targetCustomerId === customer?.id ||
-      activeNotification.targetCustomerPhone === customer?.phone ||
-      activeNotification.targetCustomerId === customer?.phone
+      activeNotification.targetCustomerId === activeCust?.id ||
+      activeNotification.targetCustomerPhone === activeCust?.phone ||
+      activeNotification.targetCustomerId === activeCust?.phone
     )
   );
 
   return (
     <div className="w-full max-w-sm mx-auto flex flex-col items-center">
+      {/* Live Sync Status Bar */}
+      <div className="w-full flex items-center justify-between px-3 py-1.5 mb-2.5 bg-white/90 backdrop-blur-md rounded-2xl border border-slate-200/90 shadow-2xs text-[11px]">
+        <div className="flex items-center gap-1.5 text-slate-700 font-bold">
+          <span className="relative flex h-2 w-2">
+            <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+            <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
+          </span>
+          <span>{isEn ? 'Live Connected' : 'Sincronizada en vivo'}</span>
+        </div>
+        <button
+          type="button"
+          onClick={handleManualSync}
+          disabled={isRefreshing}
+          className="flex items-center gap-1 text-[#007AFF] hover:text-[#0051A8] font-black cursor-pointer active:scale-95 transition-all"
+        >
+          <RefreshCw size={11} className={isRefreshing ? 'animate-spin' : ''} />
+          <span>{isRefreshing ? (isEn ? 'Updating...' : 'Actualizando...') : (isEn ? 'Refresh' : 'Actualizar')}</span>
+        </button>
+      </div>
+
+      {/* Just Stamped Celebration Toast */}
+      {justStampedBanner && (
+        <div className="w-full mb-3 p-3.5 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-600 text-white shadow-lg animate-stamp flex items-center justify-between">
+          <div className="flex items-center gap-2.5">
+            <Sparkles size={20} className="animate-pulse" />
+            <span className="text-xs font-black drop-shadow-xs">{justStampedBanner}</span>
+          </div>
+          <span className="text-[10px] bg-white/20 px-2 py-0.5 rounded-full font-bold">¡En vivo!</span>
+        </div>
+      )}
+
       {/* Real-time Push Notification Floating Banner (Claymorphic Bubble) */}
       {shouldShowNotification && (
         <div className="w-full mb-4 p-4 clay-card bg-white/95 backdrop-blur-md flex items-start gap-3.5 text-left animate-bounce relative ring-2 ring-emerald-500/40">
@@ -404,7 +539,7 @@ export function CustomerCard({
         <div className="px-5 py-3.5 flex items-center justify-between text-white border-b border-white/10 bg-black/15 backdrop-blur-xs">
           <div>
             <div className="text-[10px] uppercase font-bold tracking-wider text-white/60">{isEn ? 'Cardholder' : 'Titular de la Tarjeta'}</div>
-            <div className="text-sm font-extrabold drop-shadow-xs">{customer.name}</div>
+            <div className="text-sm font-extrabold drop-shadow-xs">{activeCust?.name || 'Cliente VIP'}</div>
           </div>
           <div className="text-right">
             <div className="text-[10px] uppercase font-bold tracking-wider text-white/60">{isEn ? 'Progress' : 'Progreso'}</div>
@@ -452,14 +587,14 @@ export function CustomerCard({
         <div className="bg-white p-5 pt-4 text-center text-gray-800 rounded-b-[32px] border-t border-slate-100">
           <div className="inline-block p-4 clay-card rounded-3xl">
             <QRCodeSVG
-              value={`https://fidelipassapp.com/?store=${business.id || 'mc-rolls'}&c=${customer.id}`}
+              value={`https://fidelipassapp.com/?store=${business.id || 'mc-rolls'}&c=${activeCust?.id || 'demo'}`}
               size={185}
               level="M"
               includeMargin={true}
             />
           </div>
           <div className="mt-2.5 inline-block px-3.5 py-1 clay-badge bg-sky-50 text-[11px] font-mono font-bold tracking-widest text-[#007AFF] uppercase shadow-xs">
-            SOCIO: {customer.memberCode || ('FP-' + (customer.id ? customer.id.replace(/\D/g, '') : '9023'))}
+            SOCIO: {activeCust?.memberCode || ('FP-' + (activeCust?.id ? activeCust.id.replace(/\D/g, '') : '9023'))}
           </div>
           <p className="text-xs font-semibold text-gray-500 mt-2">
             {isEn ? 'Show this code at counter to collect your stamps' : 'Muestra este código al cajero para recibir tus sellos'}
@@ -589,7 +724,7 @@ export function CustomerCard({
       {/* Switch / Register New Card pill */}
       <div className="mt-4 pt-3.5 border-t border-slate-200/60 w-full flex flex-col items-center gap-2 text-center">
         <div className="flex items-center gap-2 text-[11px] text-gray-500 font-medium">
-          <span>{t.cardholder} <strong className="text-gray-900 font-bold">{customer?.name || (isEn ? 'Member' : 'Cliente')}</strong></span>
+          <span>{t.cardholder} <strong className="text-gray-900 font-bold">{activeCust?.name || (isEn ? 'Member' : 'Cliente')}</strong></span>
           <span>•</span>
           <span>{stampsCount} / {maxStamps} {isEn ? 'stamps' : 'sellos'}</span>
         </div>

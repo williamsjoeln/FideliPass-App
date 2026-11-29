@@ -514,6 +514,9 @@ export function QRScannerModal({ isOpen, onClose, business, customers = [], onSc
     setScannedResult(cust);
     safeStopScanner();
     onScanSuccess(cust);
+    setTimeout(() => {
+      handleSafeClose();
+    }, 1800);
   };
 
   return (
