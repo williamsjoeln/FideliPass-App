@@ -1,12 +1,13 @@
 import React, { useEffect, useState, useRef } from 'react';
-import { Html5Qrcode } from 'html5-qrcode';
+import { Html5Qrcode, Html5QrcodeSupportedFormats } from 'html5-qrcode';
 import { 
   X, Camera, Sparkles, CheckCircle2, AlertCircle, Search, 
   Smartphone, ArrowRight, Zap, ZoomIn, ZoomOut, RotateCcw, 
-  Lightbulb, RefreshCw, Check
+  Lightbulb, RefreshCw, Check, Upload
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import { sounds } from '../utils/audio';
+import { db, doc, getDoc } from '../services/firebase';
 
 export function QRScannerModal({ isOpen, onClose, business, customers = [], onScanSuccess, onAddNewCustomerFromScan }) {
   const isEn = typeof window !== 'undefined' && localStorage.getItem('fidelipass_lang') === 'en';
@@ -102,25 +103,30 @@ export function QRScannerModal({ isOpen, onClose, business, customers = [], onSc
       if (!isMounted) return;
 
       try {
-        const html5QrCode = new Html5Qrcode(qrRegionId, false);
+        // Prioritize QR_CODE format only for ultra-fast, high-performance frame decoding
+        const html5QrCode = new Html5Qrcode(qrRegionId, {
+          formatsToSupport: [Html5QrcodeSupportedFormats.QR_CODE],
+          verbose: false
+        });
         scannerRef.current = html5QrCode;
 
-        let cameraIdOrConfig = { facingMode: "environment" };
-        try {
-          const devices = await Html5Qrcode.getCameras();
-          if (devices && devices.length > 0) {
-            const backCam = devices.find(d => /back|rear|environment|trasera|posterior/i.test(d.label));
-            if (backCam) {
-              cameraIdOrConfig = backCam.id;
-            }
-          }
-        } catch (camErr) {
-          console.warn("Camera enumeration note:", camErr);
-        }
+        // Directly request standard back environment camera.
+        // DO NOT call getCameras() first: on iOS/Capacitor, getCameras() triggers a camera lock race condition!
+        const cameraIdOrConfig = { facingMode: "environment" };
 
         const config = {
-          fps: 15,
-          disableFlip: false
+          fps: 20,
+          qrbox: (viewfinderWidth, viewfinderHeight) => {
+            const minEdge = Math.min(viewfinderWidth, viewfinderHeight);
+            const edge = Math.max(220, Math.floor(minEdge * 0.75));
+            return { width: edge, height: edge };
+          },
+          aspectRatio: 1.0,
+          disableFlip: false,
+          videoConstraints: {
+            facingMode: { ideal: "environment" },
+            focusMode: { ideal: "continuous" }
+          }
         };
 
         await html5QrCode.start(
@@ -138,16 +144,28 @@ export function QRScannerModal({ isOpen, onClose, business, customers = [], onSc
           return;
         }
 
-        setTimeout(() => {
+        setTimeout(async () => {
           if (!isMounted) return;
           try {
             const video = document.querySelector('#qr-reader-viewport video');
+            if (video) {
+              video.setAttribute('playsinline', 'true');
+              video.setAttribute('webkit-playsinline', 'true');
+              video.setAttribute('muted', 'true');
+              video.setAttribute('autoplay', 'true');
+              video.play().catch(() => {});
+            }
             const stream = video?.srcObject;
             const track = stream?.getVideoTracks?.()[0];
             if (track) {
               videoTrackRef.current = track;
               if (typeof track.getCapabilities === 'function') {
                 const caps = track.getCapabilities();
+                const advanced = [];
+                // Continuous hardware autofocus for phone screens
+                if (caps.focusMode && caps.focusMode.includes('continuous')) {
+                  advanced.push({ focusMode: 'continuous' });
+                }
                 if (caps.zoom) {
                   setHasHardwareZoom(true);
                   setMaxHardwareZoom(Math.min(caps.zoom.max || 5, 4));
@@ -155,12 +173,15 @@ export function QRScannerModal({ isOpen, onClose, business, customers = [], onSc
                 if (caps.torch) {
                   setHasTorch(true);
                 }
+                if (advanced.length > 0 && typeof track.applyConstraints === 'function') {
+                  await track.applyConstraints({ advanced }).catch(() => {});
+                }
               }
             }
           } catch (trackErr) {
             console.warn("Track capabilities inspection note:", trackErr);
           }
-        }, 400);
+        }, 350);
 
       } catch (err) {
         console.warn("Camera start fallback attempt:", err);
@@ -238,95 +259,191 @@ export function QRScannerModal({ isOpen, onClose, business, customers = [], onSc
     }
   };
 
-  const handleProcessQR = (rawText) => {
+  const handleProcessQR = async (rawText) => {
+    const text = String(rawText || '').trim();
+    if (!text) {
+      setCameraError(isEn ? "Empty QR code." : "Código QR vacío.");
+      return;
+    }
+
     let customerId = null;
     let customerName = null;
     let customerEmail = null;
     let customerPhone = null;
-    let currentStamps = 1;
-    let targetBusinessId = business?.id || 'mc-rolls';
+    let memberCodeCandidate = null;
 
-    const text = String(rawText || '').trim();
-    if (!text) {
-      setCameraError("Código QR vacío.");
-      return;
-    }
-
-    // 1. Try JSON parsing (supports both full and compact keys)
+    // 1. Try URL parsing (supports full URL or path/query strings)
     try {
-      const parsed = JSON.parse(text);
-      customerId = parsed.id || parsed.customerId || (parsed.c ? parsed.c : null) || (parsed.token ? String(parsed.token).replace(/^fpass-/, '') : null);
-      customerName = parsed.n || parsed.name;
-      customerEmail = parsed.e || parsed.email;
-      customerPhone = parsed.p || parsed.phone;
-      if (parsed.s !== undefined) currentStamps = Number(parsed.s);
-      else if (parsed.currentStamps !== undefined) currentStamps = Number(parsed.currentStamps);
-      if (parsed.b || parsed.businessId) targetBusinessId = parsed.b || parsed.businessId;
-    } catch {
+      let urlObj = null;
+      if (text.startsWith('http://') || text.startsWith('https://')) {
+        urlObj = new URL(text);
+      } else if (text.includes('?') || text.includes('/')) {
+        urlObj = new URL(text, 'https://fidelipassapp.com');
+      }
+
+      if (urlObj) {
+        customerId = urlObj.searchParams.get('c') || 
+                     urlObj.searchParams.get('cust') || 
+                     urlObj.searchParams.get('id') || 
+                     urlObj.searchParams.get('customer') ||
+                     urlObj.searchParams.get('clientId');
+        
+        const phoneParam = urlObj.searchParams.get('p') || urlObj.searchParams.get('phone') || urlObj.searchParams.get('tel');
+        if (phoneParam) customerPhone = phoneParam;
+
+        const codeParam = urlObj.searchParams.get('code') || urlObj.searchParams.get('memberCode') || urlObj.searchParams.get('member');
+        if (codeParam) memberCodeCandidate = codeParam;
+
+        const nParam = urlObj.searchParams.get('n') || urlObj.searchParams.get('name');
+        if (nParam) customerName = decodeURIComponent(nParam);
+
+        const eParam = urlObj.searchParams.get('e') || urlObj.searchParams.get('email');
+        if (eParam) customerEmail = decodeURIComponent(eParam);
+
+        // Pathname fallback: e.g. /mc-rolls/cust-9023
+        if (!customerId && urlObj.pathname) {
+          const pathSegments = urlObj.pathname.split('/').filter(Boolean);
+          const foundSegment = pathSegments.find(s => /^(cust-|fp-)/i.test(s));
+          if (foundSegment) customerId = foundSegment;
+        }
+      }
+    } catch {}
+
+    // 2. Try JSON parsing
+    if (!customerId) {
       try {
         const parsed = JSON.parse(text.replace(/'/g, '"'));
-        customerId = parsed.id || parsed.customerId || (parsed.c ? parsed.c : null) || (parsed.token ? String(parsed.token).replace(/^fpass-/, '') : null);
-        customerName = parsed.n || parsed.name;
-        customerEmail = parsed.e || parsed.email;
-        customerPhone = parsed.p || parsed.phone;
-        if (parsed.s !== undefined) currentStamps = Number(parsed.s);
-        else if (parsed.currentStamps !== undefined) currentStamps = Number(parsed.currentStamps);
-        if (parsed.b || parsed.businessId) targetBusinessId = parsed.b || parsed.businessId;
+        customerId = parsed.id || parsed.customerId || parsed.c || (parsed.token ? String(parsed.token).replace(/^fpass-/, '') : null);
+        customerName = parsed.n || parsed.name || customerName;
+        customerEmail = parsed.e || parsed.email || customerEmail;
+        customerPhone = parsed.p || parsed.phone || customerPhone;
+        if (parsed.memberCode || parsed.code) memberCodeCandidate = parsed.memberCode || parsed.code;
       } catch {}
     }
 
-    // 2. Try URL parsing if text contains URL or params
-    if (!customerId && (text.includes('?') || text.startsWith('http'))) {
-      try {
-        const url = new URL(text, window.location.origin);
-        customerId = url.searchParams.get('c') || url.searchParams.get('cust') || url.searchParams.get('id');
-        const nParam = url.searchParams.get('n') || url.searchParams.get('name');
-        if (nParam) customerName = decodeURIComponent(nParam);
-        const eParam = url.searchParams.get('e') || url.searchParams.get('email');
-        if (eParam) customerEmail = decodeURIComponent(eParam);
-        const bParam = url.searchParams.get('store') || url.searchParams.get('b');
-        if (bParam) targetBusinessId = bParam;
-      } catch {}
-    }
-
-    // 3. Try matching FP-XXXX, CUST-XXXX, or raw numbers
-    let memberCodeCandidate = null;
-    const fpMatch = text.match(/(?:fp|cust)-?([a-zA-Z0-9]+)/i);
-    if (fpMatch) {
-      customerId = `cust-${fpMatch[1]}`;
-      memberCodeCandidate = `FP-${fpMatch[1]}`.toUpperCase();
+    // 3. Regex matching for FP-XXXX, CUST-XXXX
+    if (!customerId) {
+      const custMatch = text.match(/\b(?:cust|fp)[-_]?([a-zA-Z0-9]+)\b/i);
+      if (custMatch) {
+        customerId = `cust-${custMatch[1]}`;
+        memberCodeCandidate = `FP-${custMatch[1]}`.toUpperCase();
+      }
     }
 
     const cleanAlnum = text.toUpperCase().replace(/[^A-Z0-9]/g, '');
     const numDigits = text.replace(/\D/g, '');
 
-    // 4. Multi-criteria Unique Member Code Search (Strict Loyalty Code Matching)
+    // 4. Multi-Criteria Customer Matching
     let matched = null;
 
-    // A. Direct customer ID match
+    // A. Direct Customer ID match (case-insensitive)
     if (customerId) {
-      matched = customers.find(c => c.id && c.id.toLowerCase() === customerId.toLowerCase());
+      const lowerId = customerId.toLowerCase().trim();
+      matched = customers.find(c => c.id && c.id.toLowerCase().trim() === lowerId);
+      if (!matched) {
+        const idDigits = customerId.replace(/\D/g, '');
+        if (idDigits.length >= 4) {
+          matched = customers.find(c => {
+            const cDigits = (c.id || '').replace(/\D/g, '');
+            return cDigits === idDigits || cDigits.endsWith(idDigits);
+          });
+        }
+      }
     }
 
     // B. Direct Member Code match (e.g. FP-9023, FP9023)
-    if (!matched) {
+    if (!matched && (memberCodeCandidate || cleanAlnum.length >= 3)) {
+      const targetCode = (memberCodeCandidate || cleanAlnum).toUpperCase().replace(/[^A-Z0-9]/g, '');
       matched = customers.find(c => {
         const cCode = (c.memberCode || c.id || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
-        return cCode === cleanAlnum || (cleanAlnum.length >= 4 && cCode.endsWith(cleanAlnum));
+        return cCode === targetCode || 
+               (targetCode.length >= 4 && (cCode.endsWith(targetCode) || targetCode.endsWith(cCode)));
       });
     }
 
     // C. Exact 4-digit code (e.g. 9023 typed by cashier or in QR)
     if (!matched && numDigits.length >= 4 && numDigits.length <= 6) {
       matched = customers.find(c => {
-        const cDigits = (c.memberCode || c.id || '').replace(/\D/g, '');
-        return cDigits === numDigits || cDigits.endsWith(numDigits);
+        const cMemberDigits = (c.memberCode || '').replace(/\D/g, '');
+        const cIdDigits = (c.id || '').replace(/\D/g, '');
+        return cMemberDigits === numDigits || 
+               cIdDigits === numDigits ||
+               cMemberDigits.endsWith(numDigits) || 
+               cIdDigits.endsWith(numDigits);
       });
     }
 
-    // D. Email match (fallback if user enters full email)
+    // D. Phone Number Match (Apple Wallet passes with phone & manual phone entry)
+    const phoneToSearch = customerPhone ? customerPhone.replace(/\D/g, '') : numDigits;
+    if (!matched && phoneToSearch.length >= 7) {
+      const searchTail = phoneToSearch.slice(-7);
+      matched = customers.find(c => {
+        if (!c.phone) return false;
+        const cPhoneDigits = c.phone.replace(/\D/g, '');
+        if (cPhoneDigits.length < 7) return false;
+        return cPhoneDigits === phoneToSearch ||
+               cPhoneDigits.endsWith(phoneToSearch) ||
+               phoneToSearch.endsWith(cPhoneDigits) ||
+               cPhoneDigits.slice(-7) === searchTail;
+      });
+    }
+
+    // E. Customer Name Match (if cashier types customer name in input)
+    if (!matched && text.length >= 3 && !text.startsWith('http')) {
+      const searchNorm = text.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
+      matched = customers.find(c => {
+        if (!c.name) return false;
+        const cNameNorm = c.name.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+        return cNameNorm.includes(searchNorm) || searchNorm.includes(cNameNorm);
+      });
+    }
+
+    // F. Email Match
     if (!matched && text.includes('@')) {
-      matched = customers.find(c => c.email && c.email.toLowerCase() === text.toLowerCase());
+      const cleanEmail = text.toLowerCase().trim();
+      matched = customers.find(c => c.email && c.email.toLowerCase().trim() === cleanEmail);
+    }
+
+    // G. Cloud Firestore Direct Lookup (if local state array is desynchronized)
+    if (!matched) {
+      try {
+        const candidateId = customerId || (cleanAlnum.startsWith('CUST') ? cleanAlnum.toLowerCase() : null);
+        if (candidateId) {
+          const docSnap = await getDoc(doc(db, 'customers', candidateId));
+          if (docSnap.exists()) {
+            matched = { id: docSnap.id, ...docSnap.data() };
+            if (onAddNewCustomerFromScan) onAddNewCustomerFromScan(matched);
+          }
+        }
+      } catch (fsErr) {
+        console.warn("Firestore lookup note:", fsErr);
+      }
+    }
+
+    // H. Auto-enroll customer if scanned from valid QR card URL
+    if (!matched && customerId) {
+      const cleanCustId = customerId.startsWith('cust-') ? customerId : `cust-${customerId.replace(/\D/g, '') || Date.now()}`;
+      const codeDigits = cleanCustId.replace(/\D/g, '') || String(Math.floor(1000 + Math.random() * 9000));
+      matched = {
+        id: cleanCustId,
+        memberCode: `FP-${codeDigits}`,
+        businessId: business?.id || 'mc-rolls',
+        name: customerName || `Cliente VIP (${codeDigits})`,
+        email: customerEmail || `${cleanCustId}@fidelipass.com`,
+        phone: customerPhone || '+593 99 000 0000',
+        status: 'Activo',
+        device: 'Celular (App Digital)',
+        deviceType: 'mobile',
+        currentStamps: 1,
+        totalSpent: 4.50,
+        rewardsClaimed: 0,
+        joinedDate: 'Hoy',
+        lastVisit: 'Hoy, recién',
+        history: [
+          { id: 'h-' + Date.now(), type: 'stamp', date: 'Hoy', note: '✨ Tarjeta escaneada y registrada en caja' }
+        ]
+      };
+      if (onAddNewCustomerFromScan) onAddNewCustomerFromScan(matched);
     }
 
     if (matched) {
@@ -335,12 +452,10 @@ export function QRScannerModal({ isOpen, onClose, business, customers = [], onSc
       }
       customerName = matched.name;
     } else {
-      // Never create ghost/dummy accounts with phone numbers!
-      // If code is not found, inform cashier clearly so they can pick from list or register properly
       sounds.playError?.();
       setCameraError(isEn 
-        ? `Member code "${text}" not found. Verify code or select customer from list.` 
-        : `Código de socio "${text}" no encontrado. Verifica el código o selecciónalo de la lista.`
+        ? `Customer "${text}" not found. Type name or phone to assign stamp.` 
+        : `Cliente "${text}" no encontrado. Escribe su nombre o celular para sellar.`
       );
       return;
     }
@@ -357,6 +472,30 @@ export function QRScannerModal({ isOpen, onClose, business, customers = [], onSc
     safeStopScanner();
     onScanSuccess(matched);
     setCameraError(null);
+
+    // Auto-close modal after 2.2 seconds so cashier doesn't have to manually dismiss it every time
+    setTimeout(() => {
+      handleSafeClose();
+    }, 2200);
+  };
+
+  const fileInputRef = useRef(null);
+
+  const handleFileScan = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    try {
+      const html5QrCode = scannerRef.current || new Html5Qrcode("qr-reader-viewport", false);
+      const decodedText = await html5QrCode.scanFile(file, true);
+      if (decodedText) {
+        await handleProcessQR(decodedText);
+      }
+    } catch (err) {
+      setCameraError(isEn ? "Could not read QR from image." : "No se pudo leer el código QR de la imagen.");
+    } finally {
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
   };
 
   const handleManualSubmit = (e) => {
@@ -602,32 +741,51 @@ export function QRScannerModal({ isOpen, onClose, business, customers = [], onSc
             </div>
           </div>
 
-          {/* Manual Code / ID Entry Box */}
+          {/* Manual Code / Name / Phone Entry Box */}
           <form onSubmit={handleManualSubmit} className="pt-2">
             <label className="block text-xs font-bold text-slate-700 mb-1.5 flex items-center justify-between">
               <span className="flex items-center gap-1.5">
-                <Search size={14} className="text-slate-400" />
-                <span>{isEn ? 'Or type customer ID manually:' : 'O busca por ID o celular del cliente:'}</span>
+                <Search size={14} className="text-[#007AFF]" />
+                <span>{isEn ? 'Or type name, member code or phone:' : 'O busca por nombre, código o celular:'}</span>
               </span>
-              <span className="text-[10px] text-slate-400 font-mono font-bold">{isEn ? 'E.g. CUST-9023' : 'Ej. CUST-1247'}</span>
+              <span className="text-[10px] text-slate-400 font-mono font-bold">{isEn ? 'E.g. Williams, 9023' : 'Ej. Williams, 9023'}</span>
             </label>
             <div className="flex gap-2">
               <input
                 type="text"
                 value={manualCode}
                 onChange={(e) => setManualCode(e.target.value)}
-                placeholder={isEn ? "Paste or type member ID / phone..." : "Escribe ID o celular..."}
-                className="flex-1 px-4 py-2.5 text-xs bg-slate-50 border border-slate-200/90 rounded-2xl font-mono font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#007AFF]/30 focus:border-[#007AFF] transition-all"
+                placeholder={isEn ? "Type name, FP-code, or phone..." : "Escribe nombre, FP-XXXX o celular..."}
+                className="flex-1 px-4 py-2.5 text-xs bg-slate-50 border border-slate-200/90 rounded-2xl font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#007AFF]/30 focus:border-[#007AFF] transition-all"
               />
               <button
                 type="submit"
                 className="clay-btn clay-btn-primary px-4 py-2.5 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-xs active:scale-95"
               >
-                <span>{isEn ? 'Process' : 'Sellar'}</span>
+                <span>{isEn ? 'Stamp' : 'Sellar'}</span>
                 <ArrowRight size={14} />
               </button>
             </div>
           </form>
+
+          {/* Photo QR Scan Option */}
+          <div className="pt-1 flex items-center justify-center">
+            <input 
+              ref={fileInputRef} 
+              type="file" 
+              accept="image/*" 
+              className="hidden" 
+              onChange={handleFileScan} 
+            />
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="text-[11px] font-bold text-[#007AFF] hover:text-sky-700 flex items-center gap-1.5 py-1 px-3 rounded-full hover:bg-sky-50 transition-colors cursor-pointer"
+            >
+              <Upload size={13} />
+              <span>{isEn ? '📁 Or scan QR from photo / screenshot' : '📁 O escanear código QR desde foto'}</span>
+            </button>
+          </div>
 
         </div>
 

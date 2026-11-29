@@ -232,6 +232,25 @@ html, body {
   animation: scanline 2s ease-in-out infinite;
 }
 
+/* QR Camera Viewport Video Styling for iOS WKWebView & Mobile Safari */
+#qr-reader-viewport video {
+  width: 100% !important;
+  height: 100% !important;
+  object-fit: cover !important;
+  border-radius: 26px !important;
+}
+
+#qr-reader-viewport {
+  width: 100% !important;
+  height: 100% !important;
+  overflow: hidden !important;
+  border-radius: 26px !important;
+}
+
+#qr-reader-viewport img[alt="Info icon"] {
+  display: none !important;
+}
+
 /* Print Optimization for Posters & Counter Signs */
 @media print {
   @page {
