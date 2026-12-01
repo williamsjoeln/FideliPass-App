@@ -4,9 +4,7 @@
   "webDir": "dist",
   "backgroundColor": "#F8FAFC",
   "server": {
-    "url": "https://fidelipassapp.com",
-    "androidScheme": "https",
-    "cleartext": false
+    "androidScheme": "https"
   },
   "ios": {
     "contentInset": "never",
