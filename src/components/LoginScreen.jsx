@@ -1,6 +1,5 @@
 import React, { useState } from 'react';
 import { Lock, Mail, ArrowRight, ShieldCheck, Eye, EyeOff } from 'lucide-react';
-import { INITIAL_ACCOUNTS } from '../services/auth';
 import { sounds } from '../utils/audio';
 
 const LOGIN_TRANSLATIONS = {
@@ -56,11 +55,12 @@ const LOGIN_TRANSLATIONS = {
 
 export function LoginScreen({ 
   onLogin, 
+  onLookupAccount,
   onGuestCustomerView, 
   onBackToLanding,
   platformName = "FideliPass", 
   platformLogo = '/logos/fidelipass-logo.png',
-  accounts = INITIAL_ACCOUNTS,
+  accounts = [],
   currentLang,
   onToggleLang 
 }) {
@@ -126,8 +126,8 @@ export function LoginScreen({
     (window.location.hostname === 'localhost' && window.Capacitor)
   );
 
-  // Only available on desktop localhost during development - NEVER on mobile or public production
-  const isLocalDev = !isNative && typeof window !== 'undefined' && (
+  // Only available in Vite dev mode on local desktop - NEVER bundled into production or iOS
+  const isLocalDev = import.meta.env.DEV && !isNative && typeof window !== 'undefined' && (
     (window.location.hostname === 'localhost' && window.location.port !== '') || 
     window.location.hostname === '127.0.0.1' ||
     window.location.hostname.startsWith('192.168.')
@@ -170,7 +170,7 @@ export function LoginScreen({
     sounds.playUndo();
   };
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
     setError('');
 
@@ -195,7 +195,10 @@ export function LoginScreen({
     }
 
     // Exact email matching (case-insensitive)
-    const matched = accounts.find(a => a.email && a.email.toLowerCase().trim() === trimmedEmail);
+    let matched = accounts.find(a => a.email && a.email.toLowerCase().trim() === trimmedEmail);
+    if (!matched && typeof onLookupAccount === 'function') {
+      matched = await onLookupAccount(trimmedEmail);
+    }
 
     if (!matched) {
       recordFailedAttempt();
@@ -203,10 +206,10 @@ export function LoginScreen({
     }
 
     // Strict Single Password Validation
-    const expectedPassword = String(matched.password || (matched.role === 'admin' ? 'williamsadmin' : '123')).trim();
+    const expectedPassword = String(matched.password || '').trim();
     const providedPassword = String(password).trim();
 
-    if (providedPassword !== expectedPassword) {
+    if (!expectedPassword || providedPassword !== expectedPassword) {
       recordFailedAttempt();
       return;
     }

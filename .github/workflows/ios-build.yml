@@ -37,8 +37,8 @@ jobs:
       - name: 📦 Install web dependencies
         run: npm ci
 
-      - name: ⚡ Build Vite production bundle
-        run: npm run build
+      - name: ⚡ Build Vite production bundle (Clean iOS)
+        run: npm run build:ios
 
       - name: 🔄 Sync Capacitor iOS project
         run: npx cap sync ios

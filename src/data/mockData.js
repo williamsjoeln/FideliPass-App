@@ -15,9 +15,6 @@ export const INITIAL_BUSINESS = {
   iconType: "icecream", // 'icecream' | 'coffee' | 'pizza' | 'star' | 'burger' | 'barber' | 'car' | 'gift'
   phone: "+593 99 123 4567",
   address: "Av. Principal y Las Acacias, Local 4",
-  ownerPassword: "mcrolls123",
-  dailyCost: 0.50,
-  monthlyCost: 15.00,
   enableGeofence: true,
   latitude: -2.1911889,
   longitude: -79.9449926,
@@ -37,6 +34,18 @@ export function getBusinessIcon(iconType) {
     default: return '🏪';
   }
 }
+
+export const CARD_COLOR_PRESETS = [
+  { name: 'Teal Esmeralda', hex: '#1B474A' },
+  { name: 'Azul Marino', hex: '#0F4C81' },
+  { name: 'Celeste Océano', hex: '#0284C7' },
+  { name: 'Negro Carbón', hex: '#18181B' },
+  { name: 'Rojo Borgoña', hex: '#881337' },
+  { name: 'Púrpura Violeta', hex: '#581C87' },
+  { name: 'Café Moka', hex: '#4A2E18' },
+  { name: 'Naranja Cálido', hex: '#C2410C' },
+  { name: 'Verde Bosque', hex: '#14532D' }
+];
 
 export const INITIAL_CUSTOMERS = [];
 

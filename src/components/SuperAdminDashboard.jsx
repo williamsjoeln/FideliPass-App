@@ -7,18 +7,9 @@ import {
   Key, Lock, Eye, EyeOff, Palette, Check, Pause, Play
 } from 'lucide-react';
 import { processImageFile, generateSeamlessHorizontalBanner } from '../utils/imageHelper';
+import { CARD_COLOR_PRESETS } from '../data/mockData';
 
-export const CARD_COLOR_PRESETS = [
-  { name: 'Teal Esmeralda', hex: '#1B474A' },
-  { name: 'Azul Marino', hex: '#0F4C81' },
-  { name: 'Celeste Océano', hex: '#0284C7' },
-  { name: 'Negro Carbón', hex: '#18181B' },
-  { name: 'Rojo Borgoña', hex: '#881337' },
-  { name: 'Púrpura Violeta', hex: '#581C87' },
-  { name: 'Café Moka', hex: '#4A2E18' },
-  { name: 'Naranja Cálido', hex: '#C2410C' },
-  { name: 'Verde Bosque', hex: '#14532D' }
-];
+export { CARD_COLOR_PRESETS };
 
 const SPANISH_MONTHS = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
 

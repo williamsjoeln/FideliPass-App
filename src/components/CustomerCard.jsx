@@ -48,6 +48,13 @@ export function CustomerCard({
   const [googleWalletUrl, setGoogleWalletUrl] = useState(null);
   const [walletError, setWalletError] = useState(null);
   const [dismissedPromoId, setDismissedPromoId] = useState(null);
+  const [notifPermission, setNotifPermission] = useState(() => {
+    if (typeof window !== 'undefined' && 'Notification' in window) {
+      return Notification.permission;
+    }
+    return 'unsupported';
+  });
+  const isIosTarget = import.meta.env.MODE === 'ios';
   const [liveCustomer, setLiveCustomer] = useState(customer);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [justStampedBanner, setJustStampedBanner] = useState(null);
@@ -281,7 +288,12 @@ export function CustomerCard({
         );
 
         if (isIOS) {
-          window.location.href = `/api/pass?store=${business.id || 'mc-rolls'}&c=${activeCust.id || '001'}&phone=${encodeURIComponent(activeCust.phone || '')}&n=${encodeURIComponent(activeCust.name || '')}`;
+          const passUrl = `https://fidelipassapp.com/api/pass?store=${business.id || 'mc-rolls'}&c=${activeCust.id || '001'}&phone=${encodeURIComponent(activeCust.phone || '')}&n=${encodeURIComponent(activeCust.name || '')}`;
+          if (window.location.protocol === 'capacitor:' || window.location.protocol === 'ionic:' || window.Capacitor?.isNativePlatform?.()) {
+            window.open(passUrl, '_blank');
+          } else {
+            window.location.href = passUrl;
+          }
           return;
         }
 
@@ -664,6 +676,7 @@ export function CustomerCard({
           )}
         </button>
 
+        {!isIosTarget && (
         <button
           onClick={() => handleAddToWallet('google')}
           disabled={isGeneratingGoogleWallet}
@@ -682,6 +695,7 @@ export function CustomerCard({
             />
           )}
         </button>
+        )}
       </div>
 
       {/* Push Notifications Enable Pill (Claymorphic) */}

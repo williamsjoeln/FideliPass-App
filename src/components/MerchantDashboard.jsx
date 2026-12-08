@@ -8,9 +8,8 @@ import {
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import { sounds } from '../utils/audio';
-import { getBusinessIcon } from '../data/mockData';
+import { getBusinessIcon, CARD_COLOR_PRESETS } from '../data/mockData';
 import { processImageFile, generateSeamlessHorizontalBanner } from '../utils/imageHelper';
-import { CARD_COLOR_PRESETS } from './SuperAdminDashboard';
 
 export function MerchantDashboard({ 
   currentUser,
@@ -87,7 +86,8 @@ export function MerchantDashboard({
 
   const isEn = lang === 'en';
   
-  const isSuperAdmin = currentUser?.role === 'admin' || currentUser?.email === 'admin@fidelipass.com';
+  const isIosTarget = import.meta.env.MODE === 'ios';
+  const isSuperAdmin = !isIosTarget && (currentUser?.role === 'admin' || currentUser?.email === 'admin@fidelipass.com');
 
   const storeIcon = getBusinessIcon(business.iconType);
 
@@ -448,6 +448,40 @@ export function MerchantDashboard({
   })();
 
   if (business?.status === 'suspended') {
+    if (isIosTarget) {
+      return (
+        <div className="w-full max-w-md mx-auto clay-card bg-white min-h-[480px] flex flex-col overflow-hidden text-left shadow-xl border border-amber-200 animate-fade-in">
+          <header className="px-5 py-4 bg-amber-500 text-white flex items-center justify-between">
+            <div>
+              <h2 className="font-heading font-black text-sm leading-tight">Acceso en Pausa</h2>
+              <p className="text-[11px] text-amber-100 font-bold">{business.name}</p>
+            </div>
+            <span className="bg-white/20 text-white px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider">
+              Pausado
+            </span>
+          </header>
+          <div className="p-6 flex-1 flex flex-col items-center justify-center text-center space-y-4">
+            <div className="w-16 h-16 rounded-3xl bg-amber-50 border border-amber-200 flex items-center justify-center text-amber-600">
+              <Lock size={30} />
+            </div>
+            <h3 className="font-heading font-black text-lg text-gray-900">Terminal en Pausa Temporal</h3>
+            <p className="text-xs text-gray-600 font-medium leading-relaxed">
+              Esta cuenta de comercio está pausada temporalmente. Contacta con el administrador de tu negocio para reactivarla.
+            </p>
+            {onLogout && (
+              <button
+                onClick={onLogout}
+                className="clay-btn clay-btn-light py-3 px-5 text-xs font-bold text-gray-700 flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <LogOut size={14} />
+                <span>Cerrar Sesión</span>
+              </button>
+            )}
+          </div>
+        </div>
+      );
+    }
+
     const handleContactAdmin = () => {
       const msg = encodeURIComponent(
         `👋 Hola Administrador de FideliPass,\n\nSoy el dueño de *${business.name}* (${business.ownerEmail}).\n` +
